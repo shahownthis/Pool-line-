@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- subtle rounded table border -->
+    <path
+        android:pathData="M32,28 L76,28 A6,6 0 0 1 82,34 L82,74 A6,6 0 0 1 76,80 L32,80 A6,6 0 0 1 26,74 L26,34 A6,6 0 0 1 32,28 Z"
+        android:strokeColor="#4A4038"
+        android:strokeWidth="2" />
+    <!-- white pool ball -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,54 m-10,0 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
+    <!-- orange aiming line crossing the ball -->
+    <path
+        android:pathData="M31,75 L77,33"
+        android:strokeColor="#F57C00"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.5" />
+</vector>

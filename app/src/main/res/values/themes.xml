@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.PoolLine" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#141210</item>
+        <item name="android:statusBarColor">#141210</item>
+        <item name="android:navigationBarColor">#141210</item>
+        <item name="android:colorAccent">#F57C00</item>
+    </style>
+</resources>
