@@ -3,6 +3,8 @@ package com.poolline.app
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Path
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
@@ -11,47 +13,52 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pass-through overlay (window uses FLAG_NOT_TOUCHABLE). Draws the detected segment's extension
- * from both ends out to the table rectangle. The original segment itself is left uncovered so the
- * detector keeps seeing it.
+ * Pass-through overlay (its window is always FLAG_NOT_TOUCHABLE). Draws the object-ball path
+ * (orange, thicker, dark outline) and the cue-ball path (cyan or dashed orange) from the tip of
+ * each visible game segment out to the table rectangle. The game's own segments stay uncovered
+ * so the detector keeps seeing them; the long stick line is never extended.
  */
 class LineView(context: Context, private val settings: Settings) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.BUTT
-    }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT }
+    private val path = Path()
     var detection: Detection? = null
         set(v) { field = v; postInvalidateOnAnimation() }
     var table: RectF? = null
-    var suppressed = false
-        set(v) { field = v; postInvalidateOnAnimation() }
+
+    init {
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
     override fun onDraw(canvas: Canvas) {
         val d = detection ?: return
         val r = table ?: return
-        if (suppressed) return
-        // Slab clipping of the infinite line against the rectangle -> parameter range [t0, t1].
-        var t0 = -1e6f
-        var t1 = 1e6f
-        fun clip(p: Float, dir: Float, lo: Float, hi: Float): Boolean {
-            if (Math.abs(dir) < 1e-6f) return p in lo..hi
-            var a = (lo - p) / dir
-            var b = (hi - p) / dir
-            if (a > b) { val t = a; a = b; b = t }
-            t0 = max(t0, a); t1 = min(t1, b)
-            return t0 <= t1
-        }
-        if (!clip(d.cx, d.dx, r.left, r.right) || !clip(d.cy, d.dy, r.top, r.bottom)) return
+        val dp = resources.displayMetrics.density
+        val a = (settings.opacity * 255).toInt().coerceIn(0, 255)
+        val w = settings.thickness * dp
+        d.cue?.let { ray(canvas, d, it, r, settings.cueColor, a, w, settings.cueDashed, dp) }
+        d.obj?.let { ray(canvas, d, it, r, Settings.OBJECT_COLOR, a, w * 1.4f, false, dp) }
+    }
 
-        val c = settings.color
-        paint.color = Color.argb((settings.opacity * 255).toInt().coerceIn(0, 255), Color.red(c), Color.green(c), Color.blue(c))
-        paint.strokeWidth = settings.thickness * resources.displayMetrics.density
-        if (t1 > d.half) {
-            canvas.drawLine(d.cx + d.dx * d.half, d.cy + d.dy * d.half, d.cx + d.dx * t1, d.cy + d.dy * t1, paint)
-        }
-        if (t0 < -d.half) {
-            canvas.drawLine(d.cx - d.dx * d.half, d.cy - d.dy * d.half, d.cx + d.dx * t0, d.cy + d.dy * t0, paint)
-        }
+    private fun ray(c: Canvas, d: Detection, b: Branch, r: RectF, color: Int, alpha: Int, width: Float, dashed: Boolean, dp: Float) {
+        // distance from the circle center to the table border along the ray
+        var tmax = Float.MAX_VALUE
+        if (b.dx > 1e-6f) tmax = minOf(tmax, (r.right - d.cx) / b.dx) else if (b.dx < -1e-6f) tmax = minOf(tmax, (r.left - d.cx) / b.dx)
+        if (b.dy > 1e-6f) tmax = minOf(tmax, (r.bottom - d.cy) / b.dy) else if (b.dy < -1e-6f) tmax = minOf(tmax, (r.top - d.cy) / b.dy)
+        if (tmax <= b.startPx) return
+        path.reset()
+        path.moveTo(d.cx + b.dx * b.startPx, d.cy + b.dy * b.startPx)
+        path.lineTo(d.cx + b.dx * tmax, d.cy + b.dy * tmax)
+        // dark outline first so the line reads on any felt
+        paint.pathEffect = null
+        paint.color = Color.argb(alpha * 3 / 4, 0, 0, 0)
+        paint.strokeWidth = width + 2.5f * dp
+        c.drawPath(path, paint)
+        paint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+        paint.strokeWidth = width
+        paint.pathEffect = if (dashed) DashPathEffect(floatArrayOf(14 * dp, 9 * dp), 0f) else null
+        c.drawPath(path, paint)
     }
 }
 

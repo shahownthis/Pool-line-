@@ -117,7 +117,7 @@ private fun PoolLineScreen() {
     var opacity by remember { mutableStateOf(settings.opacity) }
     var fps by remember { mutableStateOf(settings.fps.toFloat()) }
     var white by remember { mutableStateOf(settings.whiteThreshold.toFloat()) }
-    var colorIdx by remember { mutableStateOf(settings.colorIndex) }
+    var colorIdx by remember { mutableStateOf(settings.colorIndex.coerceIn(0, 1)) }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(
@@ -153,7 +153,7 @@ private fun PoolLineScreen() {
             ) { Text("Calibrate Table Border (open / save)", fontWeight = FontWeight.SemiBold) }
 
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
-                Text("Line color", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Cue-ball path style", color = Color.White, fontWeight = FontWeight.SemiBold)
                 Row(Modifier.padding(top = 8.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Settings.COLORS.forEachIndexed { i, c ->
                         Box(
@@ -163,13 +163,13 @@ private fun PoolLineScreen() {
                         )
                     }
                 }
-                Text(Settings.COLOR_NAMES[colorIdx] + if (colorIdx == 1) " (line blinks briefly while scanning)" else "", color = Dim, fontSize = 12.sp)
+                Text(Settings.COLOR_NAMES[colorIdx] + " \u2022 object-ball path is always orange", color = Dim, fontSize = 12.sp)
 
                 Param("Line thickness: ${"%.1f".format(thickness)} dp", thickness, 1f..8f) { thickness = it; settings.thickness = it }
-                Param("Line opacity: ${(opacity * 100).toInt()}%", opacity, 0.1f..1f) { opacity = it; settings.opacity = it }
+                Param("Line opacity: ${(opacity * 100).toInt()}%", opacity, 0.3f..1f) { opacity = it; settings.opacity = it }
                 Param("Scan rate: ${fps.toInt()} FPS", fps, 2f..10f, steps = 7) { fps = it; settings.fps = it.toInt() }
                 Param("White brightness threshold: ${white.toInt()}", white, 150f..255f) { white = it; settings.whiteThreshold = it.toInt() }
-                Text("Lower the threshold if the guideline is missed; raise it if table markings are picked up.", color = Dim, fontSize = 12.sp)
+                Text("Lower the threshold if the ghost circle or its branches are missed; raise it if table markings are picked up.", color = Dim, fontSize = 12.sp)
             }
         }
     }

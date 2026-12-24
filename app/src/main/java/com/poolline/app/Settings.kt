@@ -19,7 +19,7 @@ class Settings(context: Context) {
         set(v) = sp.edit().putFloat("thickness", v).apply()
 
     var opacity: Float
-        get() = sp.getFloat("opacity", 0.8f)
+        get() = sp.getFloat("opacity", 0.85f)
         set(v) = sp.edit().putFloat("opacity", v).apply()
 
     var fps: Int
@@ -31,8 +31,9 @@ class Settings(context: Context) {
         get() = sp.getInt("white", 225)
         set(v) = sp.edit().putInt("white", v).apply()
 
-    val color: Int get() = COLORS[colorIndex.coerceIn(0, COLORS.lastIndex)]
-    val isWhite: Boolean get() = colorIndex == 1
+    /** Cue-ball path style: 0 = solid cyan, 1 = dashed orange. The object-ball path is always orange. */
+    val cueColor: Int get() = COLORS[colorIndex.coerceIn(0, 1)]
+    val cueDashed: Boolean get() = colorIndex == 1
 
     /** Table rect is stored per screen size so portrait/landscape each keep their own. */
     fun loadRect(w: Int, h: Int): RectF? {
@@ -51,7 +52,8 @@ class Settings(context: Context) {
     }
 
     companion object {
-        val COLORS = intArrayOf(0xFFF57C00.toInt(), 0xFFFFFFFF.toInt(), 0xFF00E5FF.toInt())
-        val COLOR_NAMES = listOf("Orange", "White", "Cyan")
+        val OBJECT_COLOR = 0xFFF57C00.toInt()
+        val COLORS = intArrayOf(0xFF00E5FF.toInt(), 0xFFF57C00.toInt())
+        val COLOR_NAMES = listOf("Cyan (solid)", "Orange (dashed)")
     }
 }
