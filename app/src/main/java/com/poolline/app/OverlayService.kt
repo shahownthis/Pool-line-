@@ -55,15 +55,19 @@ class OverlayService : Service() {
     private val worker = HandlerThread("poolline-detect").apply { start() }
     private val bg = Handler(worker.looper)
 
+    private val captureLock = Any()
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     @Volatile private var reader: ImageReader? = null
+    private val prevWhitePaths = ArrayDeque<MaskedWhitePath>(2)
+
     private var screenW = 0
     private var screenH = 0
     private var dpi = 0
 
     private var lineView: LineView? = null
     private var bubble: LinearLayout? = null
+    private var bubbleLp: WindowManager.LayoutParams? = null
     private var pauseBtn: TextView? = null
     private var calibView: CalibrationView? = null
     @Volatile private var calibrating = false
@@ -71,7 +75,7 @@ class OverlayService : Service() {
 
     private val detector = LineDetector()
     private val smoother = Smoother()
-    private var tableRect = RectF()
+    @Volatile private var tableRect = RectF()
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         lineView?.postInvalidateOnAnimation()
@@ -104,17 +108,23 @@ class OverlayService : Service() {
         val data = IntentCompat.getParcelableExtra(intent, EXTRA_DATA, Intent::class.java)
         if (data == null) { stopAll(); return }
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val proj = try { mpm.getMediaProjection(code, data) } catch (e: Exception) { null }
+        val proj = try { mpm.getMediaProjection(code, data) } catch (_: Throwable) { null }
         if (proj == null) { stopAll(); return }
         projection = proj
         proj.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { main.post { stopAll() } }
         }, main)
 
-        updateScreenSize()
-        loadTable()
-        setupCapture()
-        addOverlays()
+        try {
+            updateScreenSize()
+            loadTable()
+            setupCapture()
+            addOverlays()
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Could not start screen capture overlay", Toast.LENGTH_SHORT).show()
+            stopAll()
+            return
+        }
         settings.sp.registerOnSharedPreferenceChangeListener(prefListener)
         active = true
         running.value = true
@@ -127,14 +137,24 @@ class OverlayService : Service() {
         running.value = false
         paused.value = false
         bg.removeCallbacksAndMessages(null)
-        settings.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
+        try { settings.sp.unregisterOnSharedPreferenceChangeListener(prefListener) } catch (_: Exception) {}
         removeView(lineView); lineView = null
-        removeView(bubble); bubble = null
-        removeView(calibView); calibView = null
+        removeView(bubble); bubble = null; bubbleLp = null; pauseBtn = null
+        calibView?.let { cv ->
+            cv.visibility = View.GONE
+            removeView(cv)
+        }
+        calibView = null
         calibrating = false
-        virtualDisplay?.release(); virtualDisplay = null
-        reader?.close(); reader = null
-        projection?.stop(); projection = null
+        synchronized(captureLock) {
+            prevWhitePaths.clear()
+            try { virtualDisplay?.release() } catch (_: Exception) {}
+            virtualDisplay = null
+            try { reader?.close() } catch (_: Exception) {}
+            reader = null
+        }
+        try { projection?.stop() } catch (_: Exception) {}
+        projection = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -149,13 +169,29 @@ class OverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         if (!active) return
         main.post {
-            updateScreenSize()
-            loadTable()
-            setupCapture()
-            lineView?.let { wm.updateViewLayout(it, lineParams()) }
-            calibView?.let { removeView(it); calibView = null; calibrating = false }
-            smoother.reset()
-            lineView?.detection = null
+            try {
+                updateScreenSize()
+                loadTable()
+                setupCapture()
+                lineView?.let {
+                    try { wm.updateViewLayout(it, lineParams()) } catch (_: Exception) {}
+                }
+                calibView?.let { cv ->
+                    cv.visibility = View.GONE
+                    removeView(cv)
+                    calibView = null
+                    calibrating = false
+                }
+                val b = bubble
+                val blp = bubbleLp
+                if (b != null && blp != null) clampAndUpdateBubble(b, blp)
+                synchronized(captureLock) { prevWhitePaths.clear() }
+                smoother.reset()
+                lineView?.detection = null
+            } catch (_: Throwable) {
+                smoother.reset()
+                lineView?.detection = null
+            }
         }
     }
 
@@ -170,7 +206,7 @@ class OverlayService : Service() {
         )
         val n = Notification.Builder(this, CHANNEL)
             .setContentTitle("PoolLine is running")
-            .setContentText("Auto-detecting the aiming line")
+            .setContentText("Multi-cushion aim prediction active")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
@@ -189,33 +225,38 @@ class OverlayService : Service() {
         val display = (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
             .getDisplay(android.view.Display.DEFAULT_DISPLAY)
         display.getRealMetrics(dm)
-        screenW = dm.widthPixels; screenH = dm.heightPixels; dpi = dm.densityDpi
+        screenW = dm.widthPixels
+        screenH = dm.heightPixels
+        dpi = dm.densityDpi
     }
 
     private fun loadTable() {
-        tableRect = settings.loadRect(screenW, screenH)
+        val loaded = settings.loadRect(screenW, screenH)
             ?: RectF(screenW * 0.08f, screenH * 0.15f, screenW * 0.92f, screenH * 0.85f)
-        lineView?.table = tableRect
+        tableRect = RectF(loaded)
+        lineView?.table = RectF(loaded)
     }
 
     private fun setupCapture() {
-        val old = reader
-        val r = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2)
-        val vd = virtualDisplay
-        if (vd == null) {
-            virtualDisplay = projection?.createVirtualDisplay(
-                "PoolLine", screenW, screenH, dpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null
-            )
-        } else {
-            vd.resize(screenW, screenH, dpi)
-            vd.surface = r.surface
+        synchronized(captureLock) {
+            val old = reader
+            val r = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2)
+            val vd = virtualDisplay
+            if (vd == null) {
+                virtualDisplay = projection?.createVirtualDisplay(
+                    "PoolLine", screenW, screenH, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null
+                )
+            } else {
+                vd.resize(screenW, screenH, dpi)
+                vd.surface = r.surface
+            }
+            reader = r
+            try { old?.close() } catch (_: Exception) {}
         }
-        reader = r
-        old?.close()
     }
 
-    // ---------- detection loop (background thread) ----------
+    // ---------- detection loop (background thread only) ----------
 
     private val tick = object : Runnable {
         override fun run() {
@@ -223,11 +264,15 @@ class OverlayService : Service() {
             val t0 = System.currentTimeMillis()
             try {
                 if (calibrating || paused.value) {
+                    synchronized(captureLock) { prevWhitePaths.clear() }
                     smoother.reset()
                     main.post { lineView?.detection = null }
-                } else detectOnce()
-            } catch (t: Throwable) {
-                // never let a capture/detection error kill the loop or the app
+                } else {
+                    detectOnce()
+                }
+            } catch (_: Throwable) {
+                // Keep detection loop alive and prevent app crashes on capture errors
+                synchronized(captureLock) { prevWhitePaths.clear() }
                 smoother.reset()
                 main.post { lineView?.detection = null }
             }
@@ -236,19 +281,47 @@ class OverlayService : Service() {
         }
     }
 
-    /** Runs on the background HandlerThread only. */
+    /** Runs strictly on the background HandlerThread. */
     private fun detectOnce() {
-        val image = reader?.acquireLatestImage() ?: return // unchanged screen: keep current result
-        val det = try {
-            val plane = image.planes[0]
-            detector.detect(
-                plane.buffer, plane.rowStride, plane.pixelStride,
-                image.width, image.height, tableRect, settings.whiteThreshold
-            )
-        } finally {
-            image.close()
+        val rect = RectF(tableRect)
+        val maskCueWhite = settings.showCuePath && settings.isCueWhite
+        val masked: List<MaskedWhitePath>
+        val det: Detection?
+
+        synchronized(captureLock) {
+            if (!maskCueWhite) prevWhitePaths.clear()
+            masked = if (maskCueWhite) prevWhitePaths.toList() else emptyList()
+            val image = reader?.acquireLatestImage() ?: return // unchanged screen: keep current result
+            det = try {
+                val plane = image.planes[0]
+                detector.detect(
+                    plane.buffer, plane.rowStride, plane.pixelStride,
+                    image.width, image.height, rect, settings.whiteThreshold, masked
+                )
+            } finally {
+                image.close()
+            }
         }
+
         val smooth = smoother.update(det)
+        if (maskCueWhite && smooth?.cue != null) {
+            val dp = resources.displayMetrics.density
+            val trace = BounceTracer.trace(
+                smooth.cx, smooth.cy, smooth.cue.dx, smooth.cue.dy,
+                rect.left, rect.top, rect.right, rect.bottom, settings.maxBounces
+            )
+            val mp = MaskedWhitePath(
+                trace,
+                smooth.cue.startPx + 2.5f * dp,
+                settings.thickness * dp * 0.6f + 4f * dp
+            )
+            synchronized(captureLock) {
+                if (prevWhitePaths.size >= 2) prevWhitePaths.removeFirst()
+                prevWhitePaths.addLast(mp)
+            }
+        } else if (!maskCueWhite || smooth == null) {
+            synchronized(captureLock) { prevWhitePaths.clear() }
+        }
         main.post { lineView?.detection = smooth }
     }
 
@@ -281,10 +354,20 @@ class OverlayService : Service() {
         }
 
     private fun addOverlays() {
-        val lv = LineView(this, settings).also { it.table = tableRect }
+        val lv = LineView(this, settings).also { it.table = RectF(tableRect) }
         lineView = lv
         wm.addView(lv, lineParams())
         addBubble()
+    }
+
+    private fun clampAndUpdateBubble(root: View, lp: WindowManager.LayoutParams) {
+        val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        root.measure(spec, spec)
+        val maxX = (screenW - root.measuredWidth).coerceAtLeast(0)
+        val maxY = (screenH - root.measuredHeight).coerceAtLeast(0)
+        lp.x = lp.x.coerceIn(0, maxX)
+        lp.y = lp.y.coerceIn(0, maxY)
+        try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
     }
 
     private fun addBubble() {
@@ -296,70 +379,110 @@ class OverlayService : Service() {
             maxLines = 1
             isSingleLine = true
             ellipsize = null
+            setHorizontallyScrolling(false)
+            includeFontPadding = false
+            minWidth = 0
+            minimumWidth = 0
             gravity = Gravity.CENTER
-            setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
-            background = GradientDrawable().apply { setColor(0xEE141210.toInt()); cornerRadius = 20 * dp; setStroke((1 * dp).toInt(), 0xFFF57C00.toInt()) }
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(0xEE141210.toInt())
+                cornerRadius = 20 * dp
+                setStroke((1 * dp).toInt(), 0xFFF57C00.toInt())
+            }
             setOnClickListener { onClick(this) }
         }
 
-        // Horizontal pill row to the right of the ball; everything is WRAP_CONTENT.
+        // Horizontal pill row sized strictly to WRAP_CONTENT so nothing clips or wraps.
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
         }
-        val pause = pill(if (paused.value) "Resume" else "Pause") {
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (12 * dp).toInt()
+            y = (120 * dp).toInt()
+        }
+
+        val pause = pill(if (paused.value) "Resume" else "Pause") { btn ->
             paused.value = !paused.value
-            if (paused.value) smoother.reset()
-            it.text = if (paused.value) "Resume" else "Pause"
+            if (paused.value) {
+                synchronized(captureLock) { prevWhitePaths.clear() }
+                smoother.reset()
+            }
+            btn.text = if (paused.value) "Resume" else "Pause"
+            clampAndUpdateBubble(root, lp)
+            root.post { clampAndUpdateBubble(root, lp) }
         }
         pauseBtn = pause
         for (v in listOf(pause, pill("Calibrate") { toggleCalibration() }, pill("Stop") { stopAll() })) {
-            menu.addView(v, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = (6 * dp).toInt() })
+            menu.addView(
+                v,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (6 * dp).toInt() }
+            )
         }
 
         val size = (48 * dp).toInt()
         val ball = TextView(this).apply {
-            text = "P"; setTextColor(0xFF141210.toInt()); textSize = 18f; gravity = Gravity.CENTER
+            text = "P"
+            setTextColor(0xFF141210.toInt())
+            textSize = 18f
+            gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(0xFFF57C00.toInt()); setStroke((2 * dp).toInt(), Color.WHITE)
+                shape = GradientDrawable.OVAL
+                setColor(0xFFF57C00.toInt())
+                setStroke((2 * dp).toInt(), Color.WHITE)
             }
         }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(ball, LinearLayout.LayoutParams(size, size))
-            addView(menu, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
+        root.addView(ball, LinearLayout.LayoutParams(size, size))
+        root.addView(
+            menu,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
         bubble = root
-
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType(), WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = (12 * dp).toInt(); y = (120 * dp).toInt() }
+        bubbleLp = lp
 
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
         ball.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
+                MotionEvent.ACTION_DOWN -> {
+                    sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false
+                }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - sx; val dy = e.rawY - sy
                     if (Math.abs(dx) > 8 * dp || Math.abs(dy) > 8 * dp) moved = true
-                    if (moved) { lp.x = ox + dx.toInt(); lp.y = oy + dy.toInt(); wm.updateViewLayout(root, lp) }
+                    if (moved) {
+                        lp.x = ox + dx.toInt()
+                        lp.y = oy + dy.toInt()
+                        clampAndUpdateBubble(root, lp)
+                    }
                 }
                 MotionEvent.ACTION_UP -> if (!moved) {
                     val open = menu.visibility == View.GONE
                     menu.visibility = if (open) View.VISIBLE else View.GONE
                     pause.text = if (paused.value) "Resume" else "Pause"
-                    // keep the expanded row fully on screen
-                    root.post {
-                        val maxX = (screenW - root.width).coerceAtLeast(0)
-                        if (lp.x > maxX) { lp.x = maxX; try { wm.updateViewLayout(root, lp) } catch (_: Exception) {} }
-                    }
+                    clampAndUpdateBubble(root, lp)
+                    root.post { clampAndUpdateBubble(root, lp) }
                 }
             }
             true
@@ -367,26 +490,34 @@ class OverlayService : Service() {
         wm.addView(root, lp)
     }
 
-    private fun LinearLayout.children() = (0 until childCount).map { getChildAt(it) }
-
     private fun toggleCalibration() {
         val cv = calibView
         if (cv != null) {
             settings.saveRect(screenW, screenH, cv.rect)
             tableRect = RectF(cv.rect)
-            lineView?.table = tableRect
-            removeView(cv); calibView = null
+            lineView?.table = RectF(tableRect)
+            cv.visibility = View.GONE
+            removeView(cv)
+            calibView = null
             calibrating = false
             Toast.makeText(this, "Table border saved", Toast.LENGTH_SHORT).show()
         } else {
             calibrating = true
             val v = CalibrationView(this, RectF(tableRect)) { settings.saveRect(screenW, screenH, it) }
             calibView = v
-            wm.addView(v, calibrationParams())
-            // keep the bubble on top so the user can close calibration
-            bubble?.let { b ->
-                val lp = b.layoutParams
-                wm.removeView(b); wm.addView(b, lp)
+            try {
+                wm.addView(v, calibrationParams())
+            } catch (_: Exception) {
+                calibView = null
+                calibrating = false
+                return
+            }
+            // Keep the bubble on top so the user can save & close calibration
+            val b = bubble
+            val blp = bubbleLp
+            if (b != null && blp != null) {
+                try { wm.removeView(b) } catch (_: Exception) {}
+                try { wm.addView(b, blp) } catch (_: Exception) {}
             }
         }
     }

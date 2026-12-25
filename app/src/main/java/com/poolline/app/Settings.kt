@@ -9,13 +9,28 @@ class Settings(context: Context) {
     val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("poolline", Context.MODE_PRIVATE)
 
-    var colorIndex: Int
-        get() = sp.getInt("color", 0)
-        set(v) = sp.edit().putInt("color", v).apply()
+    /** Object ball path (Branch A) color: 0 = Bright Orange (#F57C00), 1 = Yellow (#FFD600). */
+    var objectColorIndex: Int
+        get() = sp.getInt("obj_color", 0)
+        set(v) = sp.edit().putInt("obj_color", v).apply()
+
+    /** Cue ball deflection path (Branch B) color: 0 = Cyan (#00E5FF), 1 = White (#FFFFFF). */
+    var cueColorIndex: Int
+        get() = sp.getInt("cue_color", 0)
+        set(v) = sp.edit().putInt("cue_color", v).apply()
+
+    var showCuePath: Boolean
+        get() = sp.getBoolean("show_cue", true)
+        set(v) = sp.edit().putBoolean("show_cue", v).apply()
+
+    /** Maximum cushion reflections: 0 = straight line to rail, 1..6 = multi-cushion bank prediction. */
+    var maxBounces: Int
+        get() = sp.getInt("max_bounces", 3).coerceIn(0, 6)
+        set(v) = sp.edit().putInt("max_bounces", v.coerceIn(0, 6)).apply()
 
     /** Line thickness in dp. */
     var thickness: Float
-        get() = sp.getFloat("thickness", 2f)
+        get() = sp.getFloat("thickness", 2.5f)
         set(v) = sp.edit().putFloat("thickness", v).apply()
 
     var opacity: Float
@@ -28,12 +43,12 @@ class Settings(context: Context) {
 
     /** Minimum value of the weakest RGB channel for a pixel to count as "white". */
     var whiteThreshold: Int
-        get() = sp.getInt("white", 225)
+        get() = sp.getInt("white", 200)
         set(v) = sp.edit().putInt("white", v).apply()
 
-    /** Cue-ball path style: 0 = solid cyan, 1 = dashed orange. The object-ball path is always orange. */
-    val cueColor: Int get() = COLORS[colorIndex.coerceIn(0, 1)]
-    val cueDashed: Boolean get() = colorIndex == 1
+    val objectColor: Int get() = OBJECT_COLORS[objectColorIndex.coerceIn(0, 1)]
+    val cueColor: Int get() = CUE_COLORS[cueColorIndex.coerceIn(0, 1)]
+    val isCueWhite: Boolean get() = cueColorIndex.coerceIn(0, 1) == 1
 
     /** Table rect is stored per screen size so portrait/landscape each keep their own. */
     fun loadRect(w: Int, h: Int): RectF? {
@@ -52,8 +67,9 @@ class Settings(context: Context) {
     }
 
     companion object {
-        val OBJECT_COLOR = 0xFFF57C00.toInt()
-        val COLORS = intArrayOf(0xFF00E5FF.toInt(), 0xFFF57C00.toInt())
-        val COLOR_NAMES = listOf("Cyan (solid)", "Orange (dashed)")
+        val OBJECT_COLORS = intArrayOf(0xFFF57C00.toInt(), 0xFFFFD600.toInt())
+        val OBJECT_COLOR_NAMES = listOf("Orange", "Yellow")
+        val CUE_COLORS = intArrayOf(0xFF00E5FF.toInt(), 0xFFFFFFFF.toInt())
+        val CUE_COLOR_NAMES = listOf("Cyan", "White")
     }
 }

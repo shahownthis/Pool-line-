@@ -37,6 +37,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlin.math.roundToInt
 
 private val Bg = Color(0xFF141210)
 private val Accent = Color(0xFFF57C00)
@@ -113,11 +117,14 @@ private fun PoolLineScreen() {
         ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else requestProjection()
     }
 
+    var maxBounces by remember { mutableStateOf(settings.maxBounces) }
+    var objColorIdx by remember { mutableStateOf(settings.objectColorIndex.coerceIn(0, 1)) }
+    var showCue by remember { mutableStateOf(settings.showCuePath) }
+    var cueColorIdx by remember { mutableStateOf(settings.cueColorIndex.coerceIn(0, 1)) }
     var thickness by remember { mutableStateOf(settings.thickness) }
     var opacity by remember { mutableStateOf(settings.opacity) }
     var fps by remember { mutableStateOf(settings.fps.toFloat()) }
     var white by remember { mutableStateOf(settings.whiteThreshold.toFloat()) }
-    var colorIdx by remember { mutableStateOf(settings.colorIndex.coerceIn(0, 1)) }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(
@@ -125,9 +132,12 @@ private fun PoolLineScreen() {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("PoolLine", color = Accent, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 24.dp))
-            Text("Auto-detect aim line extender", color = Dim, fontSize = 14.sp)
+            Text("Multi-cushion auto-detect line predictor", color = Dim, fontSize = 14.sp)
 
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 StatusRow("Display over other apps", overlayOk, if (overlayOk) "Granted" else "Needed")
                 StatusRow("Screen capture", running, if (running) "Active" else "Asked on start")
             }
@@ -153,26 +163,78 @@ private fun PoolLineScreen() {
             ) { Text("Calibrate Table Border (open / save)", fontWeight = FontWeight.SemiBold) }
 
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
-                Text("Cue-ball path style", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Row(Modifier.padding(top = 8.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Settings.COLORS.forEachIndexed { i, c ->
-                        Box(
-                            Modifier.size(44.dp).clip(CircleShape).background(Color(c))
-                                .border(if (i == colorIdx) 3.dp else 1.dp, if (i == colorIdx) Color.White else Dim, CircleShape)
-                                .clickable { colorIdx = i; settings.colorIndex = i }
-                        )
-                    }
+                Param(
+                    "Max bounces: $maxBounces (${if (maxBounces == 0) "straight to rail" else "multi-cushion"})",
+                    maxBounces.toFloat(), 0f..6f, steps = 5
+                ) {
+                    val b = it.roundToInt().coerceIn(0, 6)
+                    maxBounces = b
+                    settings.maxBounces = b
                 }
-                Text(Settings.COLOR_NAMES[colorIdx] + " \u2022 object-ball path is always orange", color = Dim, fontSize = 12.sp)
+
+                Text("Object ball path (Branch A)", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                Row(
+                    Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Settings.OBJECT_COLORS.forEachIndexed { i, c ->
+                        ColorSwatch(color = Color(c), selected = i == objColorIdx) {
+                            objColorIdx = i
+                            settings.objectColorIndex = i
+                        }
+                    }
+                    Text(Settings.OBJECT_COLOR_NAMES[objColorIdx], color = Dim, fontSize = 13.sp)
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Cue ball deflection path", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Switch(
+                        checked = showCue,
+                        onCheckedChange = { showCue = it; settings.showCuePath = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Accent,
+                            uncheckedThumbColor = Dim,
+                            uncheckedTrackColor = Color(0xFF3A332C)
+                        )
+                    )
+                }
+                Row(
+                    Modifier.padding(top = 6.dp, bottom = 6.dp).alpha(if (showCue) 1f else 0.4f),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Settings.CUE_COLORS.forEachIndexed { i, c ->
+                        ColorSwatch(color = Color(c), selected = i == cueColorIdx, enabled = showCue) {
+                            cueColorIdx = i
+                            settings.cueColorIndex = i
+                        }
+                    }
+                    Text(Settings.CUE_COLOR_NAMES[cueColorIdx], color = Dim, fontSize = 13.sp)
+                }
 
                 Param("Line thickness: ${"%.1f".format(thickness)} dp", thickness, 1f..8f) { thickness = it; settings.thickness = it }
                 Param("Line opacity: ${(opacity * 100).toInt()}%", opacity, 0.3f..1f) { opacity = it; settings.opacity = it }
                 Param("Scan rate: ${fps.toInt()} FPS", fps, 2f..10f, steps = 7) { fps = it; settings.fps = it.toInt() }
-                Param("White brightness threshold: ${white.toInt()}", white, 150f..255f) { white = it; settings.whiteThreshold = it.toInt() }
+                Param("White brightness threshold: ${white.toInt()}", white, 140f..255f) { white = it; settings.whiteThreshold = it.toInt() }
                 Text("Lower the threshold if the ghost circle or its branches are missed; raise it if table markings are picked up.", color = Dim, fontSize = 12.sp)
             }
         }
     }
+}
+
+@Composable
+private fun ColorSwatch(color: Color, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).background(color)
+            .border(if (selected) 3.dp else 1.dp, if (selected) Color.White else Dim, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+    )
 }
 
 @Composable

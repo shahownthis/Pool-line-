@@ -3,26 +3,37 @@ package com.poolline.app
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
-import android.graphics.Path
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.hypot
 
 /**
- * Pass-through overlay (its window is always FLAG_NOT_TOUCHABLE). Draws the object-ball path
- * (orange, thicker, dark outline) and the cue-ball path (cyan or dashed orange) from the tip of
- * each visible game segment out to the table rectangle. The game's own segments stay uncovered
- * so the detector keeps seeing them; the long stick line is never extended.
+ * Pass-through overlay (its window ALWAYS uses FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN).
+ * Draws multi-cushion rail-reflection paths for the object-ball path (Branch A) and optional cue-ball
+ * deflection path (Branch B), ending with a solid circular dot and pocket-proximity highlight.
  */
 class LineView(context: Context, private val settings: Settings) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
     private val path = Path()
+
+    @Volatile
     var detection: Detection? = null
-        set(v) { field = v; postInvalidateOnAnimation() }
+        set(v) {
+            field = v
+            postInvalidateOnAnimation()
+        }
+
+    @Volatile
     var table: RectF? = null
 
     init {
@@ -35,30 +46,102 @@ class LineView(context: Context, private val settings: Settings) : View(context)
         val d = detection ?: return
         val r = table ?: return
         val dp = resources.displayMetrics.density
-        val a = (settings.opacity * 255).toInt().coerceIn(0, 255)
+        val a = (settings.opacity * 255f).toInt().coerceIn(0, 255)
         val w = settings.thickness * dp
-        d.cue?.let { ray(canvas, d, it, r, settings.cueColor, a, w, settings.cueDashed, dp) }
-        d.obj?.let { ray(canvas, d, it, r, Settings.OBJECT_COLOR, a, w * 1.4f, false, dp) }
+
+        if (settings.showCuePath) {
+            d.cue?.let {
+                drawBounceBranch(canvas, d, it, r, settings.cueColor, a, w, dp)
+            }
+        }
+        d.obj?.let {
+            drawBounceBranch(canvas, d, it, r, settings.objectColor, a, w * 1.25f, dp)
+        }
     }
 
-    private fun ray(c: Canvas, d: Detection, b: Branch, r: RectF, color: Int, alpha: Int, width: Float, dashed: Boolean, dp: Float) {
-        // distance from the circle center to the table border along the ray
-        var tmax = Float.MAX_VALUE
-        if (b.dx > 1e-6f) tmax = minOf(tmax, (r.right - d.cx) / b.dx) else if (b.dx < -1e-6f) tmax = minOf(tmax, (r.left - d.cx) / b.dx)
-        if (b.dy > 1e-6f) tmax = minOf(tmax, (r.bottom - d.cy) / b.dy) else if (b.dy < -1e-6f) tmax = minOf(tmax, (r.top - d.cy) / b.dy)
-        if (tmax <= b.startPx) return
+    private fun drawBounceBranch(
+        canvas: Canvas,
+        d: Detection,
+        branch: Branch,
+        r: RectF,
+        color: Int,
+        alpha: Int,
+        width: Float,
+        dp: Float
+    ) {
+        val trace = BounceTracer.trace(
+            d.cx, d.cy, branch.dx, branch.dy,
+            r.left, r.top, r.right, r.bottom,
+            settings.maxBounces
+        )
+        if (trace.count < 2) return
+
+        // Skip the game's original short white segment so it remains uncovered for the detector
+        val startSkip = branch.startPx + 2.5f * dp
+        val x0 = trace.xs[0]
+        val y0 = trace.ys[0]
+        val x1 = trace.xs[1]
+        val y1 = trace.ys[1]
+        val seg0Len = hypot(x1 - x0, y1 - y0)
+
         path.reset()
-        path.moveTo(d.cx + b.dx * b.startPx, d.cy + b.dy * b.startPx)
-        path.lineTo(d.cx + b.dx * tmax, d.cy + b.dy * tmax)
-        // dark outline first so the line reads on any felt
-        paint.pathEffect = null
-        paint.color = Color.argb(alpha * 3 / 4, 0, 0, 0)
-        paint.strokeWidth = width + 2.5f * dp
-        c.drawPath(path, paint)
-        paint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
-        paint.strokeWidth = width
-        paint.pathEffect = if (dashed) DashPathEffect(floatArrayOf(14 * dp, 9 * dp), 0f) else null
-        c.drawPath(path, paint)
+        var hasStroke = false
+        if (seg0Len > startSkip && seg0Len > 1e-3f) {
+            val frac = startSkip / seg0Len
+            path.moveTo(x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac)
+            path.lineTo(x1, y1)
+            for (i in 2 until trace.count) {
+                path.lineTo(trace.xs[i], trace.ys[i])
+            }
+            hasStroke = true
+        } else if (trace.count > 2) {
+            path.moveTo(x1, y1)
+            for (i in 2 until trace.count) {
+                path.lineTo(trace.xs[i], trace.ys[i])
+            }
+            hasStroke = true
+        }
+
+        val cr = Color.red(color)
+        val cg = Color.green(color)
+        val cb = Color.blue(color)
+        val outlineAlpha = (alpha * 0.78f).toInt().coerceIn(0, 255)
+
+        if (hasStroke) {
+            // Subtle dark outline for high contrast on blue/green felt and dark balls
+            strokePaint.color = Color.argb(outlineAlpha, 0, 0, 0)
+            strokePaint.strokeWidth = width + 2.6f * dp
+            canvas.drawPath(path, strokePaint)
+
+            strokePaint.color = Color.argb(alpha, cr, cg, cb)
+            strokePaint.strokeWidth = width
+            canvas.drawPath(path, strokePaint)
+        }
+
+        val ex = trace.xs[trace.count - 1]
+        val ey = trace.ys[trace.count - 1]
+
+        // Pocket-proximity highlight when the traced ray lands near any of the 6 pockets
+        if (trace.pocketed) {
+            val pRad = 12f * dp
+            fillPaint.color = Color.argb(alpha / 4, cr, cg, cb)
+            canvas.drawCircle(trace.pocketX, trace.pocketY, pRad, fillPaint)
+
+            strokePaint.color = Color.argb(outlineAlpha, 0, 0, 0)
+            strokePaint.strokeWidth = 4.5f * dp
+            canvas.drawCircle(trace.pocketX, trace.pocketY, pRad, strokePaint)
+
+            strokePaint.color = Color.argb(alpha, cr, cg, cb)
+            strokePaint.strokeWidth = 2.4f * dp
+            canvas.drawCircle(trace.pocketX, trace.pocketY, pRad, strokePaint)
+        }
+
+        // Solid circular end-marker dot at the final point of the predicted path
+        val dotR = maxOf(width * 1.45f, 4.5f * dp)
+        fillPaint.color = Color.argb(outlineAlpha, 0, 0, 0)
+        canvas.drawCircle(ex, ey, dotR + 1.5f * dp, fillPaint)
+        fillPaint.color = Color.argb(alpha, cr, cg, cb)
+        canvas.drawCircle(ex, ey, dotR, fillPaint)
     }
 }
 
@@ -72,6 +155,9 @@ class CalibrationView(
     private val fill = Paint().apply { color = 0x22F57C00 }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; color = 0xFFF57C00.toInt(); strokeWidth = 3 * dp
+    }
+    private val pocketRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; color = 0xCC00E5FF.toInt(); strokeWidth = 2 * dp
     }
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF57C00.toInt() }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -87,13 +173,28 @@ class CalibrationView(
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(rect, fill)
         canvas.drawRect(rect, stroke)
-        for (x in listOf(rect.left, rect.right)) for (y in listOf(rect.top, rect.bottom))
-            canvas.drawCircle(x, y, 9 * dp, handle)
+
+        // Subtle pocket rings for accurate alignment to rails and all 6 pockets
+        val pockets = BounceTracer.computePockets(rect.left, rect.top, rect.right, rect.bottom)
+        var i = 0
+        while (i < pockets.size) {
+            canvas.drawCircle(pockets[i], pockets[i + 1], 14 * dp, pocketRing)
+            i += 2
+        }
+
+        for (x in listOf(rect.left, rect.right)) {
+            for (y in listOf(rect.top, rect.bottom)) {
+                canvas.drawCircle(x, y, 9 * dp, handle)
+            }
+        }
         canvas.drawText(
-            "Fit the rectangle to the table rails. Drag inside to move, drag edges/corners to resize.",
+            "Fit the rectangle to the inner cushion rails. Drag inside to move, edges/corners to resize.",
             rect.centerX(), rect.centerY() - 8 * dp, text
         )
-        canvas.drawText("Tap the PoolLine bubble > Calibrate again to save & close.", rect.centerX(), rect.centerY() + 14 * dp, text)
+        canvas.drawText(
+            "Tap the PoolLine bubble > Calibrate again to save & close.",
+            rect.centerX(), rect.centerY() + 14 * dp, text
+        )
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
